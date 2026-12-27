@@ -1,24 +1,14 @@
 ## Experimental library for inferences for large gguf models
 
-  Code layout
-
-  ┌────────────────────────────────────────────────────┬───────────────────────────────────────────────────┐
-  │                        File                        │                        Job                        │
-  ├────────────────────────────────────────────────────┼───────────────────────────────────────────────────┤
-  │ main.rs                                            │ command line and printing                         │
-  ├────────────────────────────────────────────────────┼───────────────────────────────────────────────────┤
-  │ chat.rs                                            │ reading prompts, writing replies, guessing        │
-  ├────────────────────────────────────────────────────┼───────────────────────────────────────────────────┤
-  │ model.rs                                           │ the model's structure, and the Backend interface  │
-  ├────────────────────────────────────────────────────┼───────────────────────────────────────────────────┤
-  │ gpu.rs, shaders.metal                              │ GPU version                                       │
-  ├────────────────────────────────────────────────────┼───────────────────────────────────────────────────┤
-  │ cpu.rs, kernels.rs                                 │ CPU version (Linux, automatic fallback, or --cpu) │
-  ├────────────────────────────────────────────────────┼───────────────────────────────────────────────────┤
-  │ weights.rs, gguf.rs, tokenizer.rs, prompt_cache.rs │ loading and saving                                │
-  └────────────────────────────────────────────────────┴───────────────────────────────────────────────────┘
-
-
+## Code layout
+```
+main.rs command line and printing
+chat.rs reading prompts, writing replies, guessing
+model.rs the model's structure, and the Backend interface
+gpu.rs, shaders.metal GPU version
+cpu.rs, kernels.rs  CPU version (Linux, automatic fallback, or --cpu)
+weights.rs, gguf.rs, tokenizer.rs, prompt_cache.rs │ loading and saving                                │
+```
 A 30B model On a Mac M5 24 GB RAM.
 
 ```
