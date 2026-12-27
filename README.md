@@ -9,7 +9,7 @@ cd rust-inference
 # download 30 B Muse glimmer 1.5
 wget -c "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/main/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf?download=true" -O model.gguf
 
-cargo run --release -- Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf
+cargo run --release -- model.gguf
 ```
 
 
