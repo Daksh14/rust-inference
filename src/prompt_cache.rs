@@ -28,7 +28,7 @@ impl PromptCache {
         header.extend(modified.as_nanos().to_le_bytes());
         header.extend((tokens.len() as u64).to_le_bytes());
         header.extend(tokens.iter().flat_map(|t| t.to_le_bytes()));
-        let kv_dim = backend.model().kv_dim;
+        let kv_dim = backend.kv_dim();
         let mut file = path.as_os_str().to_owned();
         file.push(".prompt-cache");
         Ok(Self {

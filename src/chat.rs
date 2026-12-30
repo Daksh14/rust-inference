@@ -15,13 +15,13 @@ pub struct Chat {
 }
 
 impl Chat {
-    pub fn new(mut backend: Box<dyn Backend>, shared: Vec<u32>, file: PromptCache) -> Self {
-        let loaded = file.load(backend.kv());
+    pub fn new(mut backend: Box<dyn Backend>, shared: Vec<u32>, file: Option<PromptCache>) -> Self {
+        let loaded = file.as_ref().is_some_and(|file| file.load(backend.kv()));
         Self {
             backend,
             cached: if loaded { shared.clone() } else { Vec::new() },
             shared,
-            unsaved: (!loaded).then_some(file),
+            unsaved: if loaded { None } else { file },
         }
     }
 
@@ -36,6 +36,7 @@ impl Chat {
         // The last token is always processed, to get its logits.
         let reused = common_prefix(&self.cached, &prompt[..prompt.len() - 1]);
         self.cached.truncate(reused);
+        self.backend.truncate_cache(reused);
         let mut next = 0;
         for batch in prompt[reused..].chunks(MAX_BATCH) {
             next = argmax(self.backend.forward(self.cached.len(), batch, 1)?);
@@ -51,15 +52,16 @@ impl Chat {
     }
 
     /// Generate a reply starting with token `next`, until a stop token or until the
-    /// KV cache is full. Returns the number of tokens emitted.
+    /// KV cache is full. Returns the number of tokens emitted, and the stop token
+    /// unless the cache was full.
     pub fn reply(
         &mut self,
         mut next: u32,
         is_stop: impl Fn(u32) -> bool,
         mut emit: impl FnMut(u32) -> Result<()>,
-    ) -> Result<usize> {
+    ) -> Result<(usize, Option<u32>)> {
         let start = self.cached.len();
-        let vocab = self.backend.model().vocab;
+        let vocab = self.backend.vocab();
         while self.cached.len() < MAX_SEQ && !is_stop(next) {
             emit(next)?;
             let pos = self.cached.len();
@@ -81,7 +83,7 @@ impl Chat {
                 next = after;
             }
         }
-        Ok(self.cached.len() - start)
+        Ok((self.cached.len() - start, is_stop(next).then_some(next)))
     }
 }
 

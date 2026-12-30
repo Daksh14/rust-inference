@@ -1,2 +1,8 @@
 /target
 *.prompt-cache
+.venv-kvbits/
+.venv-kvbits312/
+__pycache__/
+.DS_Store
+
+muse-glimmer-1.5-30b/

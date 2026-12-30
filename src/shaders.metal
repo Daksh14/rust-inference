@@ -72,6 +72,41 @@ kernel void matvec(device const Q4K *w [[buffer(0)]],
     }
 }
 
+template <uint VECS>
+kernel void matvec_bf16(device const ushort *w [[buffer(0)]],
+                        device const float4 *x [[buffer(1)]],
+                        device float *y [[buffer(2)]],
+                        constant uint *p [[buffer(3)]],
+                        uint2 group [[threadgroup_position_in_grid]],
+                        uint thread_id [[thread_index_in_simdgroup]]) {
+    const uint rows = p[0], width = p[1], first = group.x * 2;
+    x += group.y * VECS * width * 64;
+    y += group.y * VECS * rows + first;
+    float acc[2][VECS] = {};
+    for (uint i = thread_id; i < width * 256; i += THREADS) {
+        for (uint r = 0; r < 2; ++r) {
+            const uint bits = uint(w[(first + r) * width * 256 + i]) << 16;
+            const float value = as_type<float>(bits);
+            for (uint v = 0; v < VECS; ++v) {
+                const float4 xv = x[v * width * 64 + i / 4];
+                acc[r][v] += value * xv[i & 3];
+            }
+        }
+    }
+    float sums[2][VECS];
+    for (uint r = 0; r < 2; ++r)
+        for (uint v = 0; v < VECS; ++v)
+            sums[r][v] = simd_sum(acc[r][v]);
+    if (thread_id == 0)
+        for (uint r = 0; r < 2; ++r)
+            for (uint v = 0; v < VECS; ++v)
+                y[v * rows + r] = sums[r][v];
+}
+
+typedef decltype(matvec_bf16<1>) matvec_bf16_t;
+template [[host_name("matvec_bf16_1")]] kernel matvec_bf16_t matvec_bf16<1>;
+template [[host_name("matvec_bf16_2")]] kernel matvec_bf16_t matvec_bf16<2>;
+
 typedef decltype(matvec<1>) matvec_t;
 template [[host_name("matvec1")]] kernel matvec_t matvec<1>;
 template [[host_name("matvec2")]] kernel matvec_t matvec<2>;
@@ -154,6 +189,36 @@ kernel void rope(device float2 *x [[buffer(0)]],
     }
 }
 
+kernel void rope_neox(device float2 *x [[buffer(0)]],
+                      constant uint *p [[buffer(1)]],
+                      uint2 group [[threadgroup_position_in_grid]],
+                      uint thread_id [[thread_index_in_simdgroup]]) {
+    const uint heads = p[0], half = p[1] / 2, pos = p[2] + group.y;
+    x += (group.y * heads + group.x) * half;
+    for (uint i = thread_id; i < half; i += THREADS) {
+        const float angle = pos * pow(as_type<float>(p[3]), -float(i) / half);
+        const float s = sin(angle), c = cos(angle);
+        const float2 a = x[i];
+        const float2 b = x[i + half];
+        x[i] = float2(a.x * c - b.x * s, a.y * c - b.y * s);
+        x[i + half] = float2(a.x * s + b.x * c, a.y * s + b.y * c);
+    }
+}
+
+kernel void qk_norm(device float4 *x [[buffer(0)]],
+                    constant uint *p [[buffer(1)]],
+                    uint vector [[threadgroup_position_in_grid]],
+                    uint thread_id [[thread_index_in_simdgroup]]) {
+    const uint n4 = p[0] / 4;
+    const float eps = as_type<float>(p[1]);
+    const float multiplier = as_type<float>(p[2]);
+    const uint start = vector * n4;
+    float sum = 0.0f;
+    for (uint i = thread_id; i < n4; i += THREADS) sum += dot(x[start + i], x[start + i]);
+    const float scale = multiplier * rsqrt(simd_sum(sum) / float(p[0]) + eps);
+    for (uint i = thread_id; i < n4; i += THREADS) x[start + i] *= scale;
+}
+
 // One head of 128 values per threadgroup, so 4 per thread: attention * sigmoid(gate)
 kernel void attention(device const float4 *q [[buffer(0)]],
                       device const float4 *gate [[buffer(1)]],
@@ -179,6 +244,54 @@ kernel void attention(device const float4 *q [[buffer(0)]],
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float4 acc = 0;
     for (uint t = 0; t < length; t++) acc += scores[t] * values[t * stride + kv];
+    out[i] = acc / sum / (1 + exp(-gate[i]));
+}
+
+inline float4 bf16_float4(ushort4 bits) {
+    return float4(as_type<float>(uint(bits.x) << 16), as_type<float>(uint(bits.y) << 16),
+                  as_type<float>(uint(bits.z) << 16), as_type<float>(uint(bits.w) << 16));
+}
+
+kernel void store_bf16_kv(device const float4 *src [[buffer(0)]],
+                          device ushort4 *dst [[buffer(1)]],
+                          constant uint *p [[buffer(2)]],
+                          uint tid [[thread_position_in_grid]]) {
+    const uint n = p[0] / 4;
+    if (tid >= n) return;
+    const float4 x = src[tid];
+    const uint4 b = as_type<uint4>(x);
+    dst[tid] = ushort4((b.x + 0x7fff + ((b.x >> 16) & 1)) >> 16,
+                       (b.y + 0x7fff + ((b.y >> 16) & 1)) >> 16,
+                       (b.z + 0x7fff + ((b.z >> 16) & 1)) >> 16,
+                       (b.w + 0x7fff + ((b.w >> 16) & 1)) >> 16);
+}
+
+kernel void attention_bf16(device const float4 *q [[buffer(0)]],
+                           device const float4 *gate [[buffer(1)]],
+                           device const ushort4 *keys [[buffer(2)]],
+                           device const ushort4 *values [[buffer(3)]],
+                           device float4 *out [[buffer(4)]],
+                           constant uint *p [[buffer(5)]],
+                           threadgroup float *scores [[threadgroup(0)]],
+                           uint2 group [[threadgroup_position_in_grid]],
+                           uint thread_id [[thread_index_in_simdgroup]]) {
+    const uint heads = p[0], kv_heads = p[1], length = p[2] + group.y + 1;
+    const uint i = (group.y * heads + group.x) * 32 + thread_id;
+    const uint kv = group.x / (heads / kv_heads) * 32 + thread_id, stride = kv_heads * 32;
+    float top = -INFINITY;
+    for (uint t = 0; t < length; t++) {
+        const float score = simd_sum(dot(q[i], bf16_float4(keys[t * stride + kv]))) / sqrt(128.0f);
+        top = max(top, score);
+        if (t % THREADS == thread_id) scores[t] = score;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    top = simd_broadcast(max(top), 0);
+    float sum = 0;
+    for (uint t = thread_id; t < length; t += THREADS) sum += scores[t] = exp(scores[t] - top);
+    sum = simd_sum(sum);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float4 acc = 0;
+    for (uint t = 0; t < length; t++) acc += scores[t] * bf16_float4(values[t * stride + kv]);
     out[i] = acc / sum / (1 + exp(-gate[i]));
 }
 

@@ -43,8 +43,12 @@ impl Backend for Cpu {
         "CPU"
     }
 
-    fn model(&self) -> &Model {
-        &self.model
+    fn vocab(&self) -> usize {
+        self.model.vocab
+    }
+
+    fn kv_dim(&self) -> usize {
+        self.model.kv_dim
     }
 
     fn guesses(&self) -> usize {
